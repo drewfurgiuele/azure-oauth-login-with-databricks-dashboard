@@ -1,0 +1,32 @@
+{% extends "base.html" %}
+{% block title %}Profile - Azure Entra App{% endblock %}
+{% block content %}
+<div class="card">
+    <h1>User Profile</h1>
+
+    <h2>Account Info</h2>
+    <table>
+        <tr><th>Display Name</th><td>{{ user.display_name }}</td></tr>
+        <tr><th>Email</th><td>{{ user.email or "N/A" }}</td></tr>
+        <tr><th>Job Title</th><td>{{ user.job_title or "N/A" }}</td></tr>
+        <tr><th>Office Location</th><td>{{ user.office_location or "N/A" }}</td></tr>
+    </table>
+
+    <h2>Identity Claims</h2>
+    <table>
+        <tr><th>Object ID</th><td>{{ user.oid or "N/A" }}</td></tr>
+        <tr><th>Tenant ID</th><td>{{ user.tid or "N/A" }}</td></tr>
+    </table>
+
+    <h2>Group Memberships</h2>
+    {% if user.groups %}
+        <table>
+            {% for group in user.groups %}
+                <tr><td>{{ group }}</td></tr>
+            {% endfor %}
+        </table>
+    {% else %}
+        <p>No groups available (insufficient permissions or no group memberships).</p>
+    {% endif %}
+</div>
+{% endblock %}
