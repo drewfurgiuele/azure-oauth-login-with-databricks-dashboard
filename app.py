@@ -4,16 +4,29 @@ import logging
 import os
 import urllib.parse
 import uuid
+from datetime import datetime, timezone
 
 import msal
 import requests
 from dotenv import load_dotenv
 from flask import Flask, jsonify, redirect, render_template, request, session, url_for
+from flask_sqlalchemy import SQLAlchemy
+from flask_session import Session
 
 load_dotenv()
 
 app = Flask(__name__)
 app.secret_key = os.getenv("FLASK_SECRET_KEY", str(uuid.uuid4()))
+
+app.config["SQLALCHEMY_DATABASE_URI"] = "sqlite:///app.db"
+app.config["SQLALCHEMY_TRACK_MODIFICATIONS"] = False
+db = SQLAlchemy(app)
+
+app.config["SESSION_TYPE"] = "sqlalchemy"
+app.config["SESSION_SQLALCHEMY"] = db
+app.config["SESSION_PERMANENT"] = False
+app.config["SESSION_USE_SIGNER"] = True
+Session(app)
 
 CLIENT_ID = os.environ["AZURE_CLIENT_ID"]
 TENANT_ID = os.environ["AZURE_TENANT_ID"]
@@ -37,6 +50,68 @@ DATABRICKS_ENABLED = all([
 ])
 
 logger = logging.getLogger(__name__)
+
+
+class User(db.Model):
+    __tablename__ = "users"
+    oid = db.Column(db.String(36), primary_key=True)
+    tid = db.Column(db.String(36))
+    display_name = db.Column(db.String(256))
+    email = db.Column(db.String(256))
+    job_title = db.Column(db.String(256))
+    office_location = db.Column(db.String(256))
+    created_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+    last_seen_at = db.Column(db.DateTime, default=lambda: datetime.now(timezone.utc))
+
+    login_events = db.relationship("LoginEvent", backref="user", lazy=True)
+    groups = db.relationship("UserGroup", backref="user", lazy=True)
+
+
+class UserGroup(db.Model):
+    __tablename__ = "user_groups"
+    id = db.Column(db.Integer, primary_key=True)
+    user_oid = db.Column(db.String(36), db.ForeignKey("users.oid"), nullable=False)
+    group_name = db.Column(db.String(256), nullable=False)
+
+
+class LoginEvent(db.Model):
+    __tablename__ = "login_events"
+    id = db.Column(db.Integer, primary_key=True)
+    user_oid = db.Column(db.String(36), db.ForeignKey("users.oid"), nullable=False)
+    logged_in_at = db.Column(
+        db.DateTime, default=lambda: datetime.now(timezone.utc), index=True
+    )
+    ip_address = db.Column(db.String(45))
+    user_agent = db.Column(db.String(512))
+
+
+def _upsert_user_and_log_login(user_data, groups):
+    """Persist user profile, refresh groups, and append a login event."""
+    oid = user_data["oid"]
+
+    user = db.session.get(User, oid)
+    if user is None:
+        user = User(oid=oid)
+        db.session.add(user)
+
+    user.tid = user_data.get("tid")
+    user.display_name = user_data.get("display_name")
+    user.email = user_data.get("email")
+    user.job_title = user_data.get("job_title")
+    user.office_location = user_data.get("office_location")
+    user.last_seen_at = datetime.now(timezone.utc)
+
+    # Replace group rows to stay current with Graph
+    UserGroup.query.filter_by(user_oid=oid).delete()
+    for name in groups:
+        db.session.add(UserGroup(user_oid=oid, group_name=name))
+
+    # Append audit log entry
+    ip = request.headers.get("X-Forwarded-For", request.remote_addr)
+    ua = (request.headers.get("User-Agent") or "")[:512]
+    db.session.add(LoginEvent(user_oid=oid, ip_address=ip, user_agent=ua))
+
+    db.session.commit()
 
 
 def _build_msal_app():
@@ -109,6 +184,11 @@ def callback():
         "tid": id_claims.get("tid"),
         "groups": groups,
     }
+
+    try:
+        _upsert_user_and_log_login(session["user"], groups)
+    except Exception:
+        logger.exception("Failed to persist user/login to database")
 
     return redirect(url_for("profile"))
 
@@ -213,9 +293,25 @@ def profile():
     user = session.get("user")
     if not user:
         return redirect(url_for("login"))
+
+    recent_logins = []
+    try:
+        oid = user.get("oid")
+        if oid:
+            recent_logins = (
+                LoginEvent.query
+                .filter_by(user_oid=oid)
+                .order_by(LoginEvent.logged_in_at.desc())
+                .limit(10)
+                .all()
+            )
+    except Exception:
+        logger.exception("Failed to query login history")
+
     return render_template(
         "profile.html",
         user=user,
+        recent_logins=recent_logins,
         databricks_enabled=DATABRICKS_ENABLED,
         databricks_host=DATABRICKS_HOST,
         databricks_workspace_id=DATABRICKS_WORKSPACE_ID,
@@ -230,6 +326,10 @@ def logout():
         f"{AUTHORITY}/oauth2/v2.0/logout"
         f"?post_logout_redirect_uri={url_for('index', _external=True)}"
     )
+
+
+with app.app_context():
+    db.create_all()
 
 
 if __name__ == "__main__":

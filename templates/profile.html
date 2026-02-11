@@ -29,6 +29,22 @@
         <p>No groups available (insufficient permissions or no group memberships).</p>
     {% endif %}
 
+    <h2>Login History</h2>
+    {% if recent_logins %}
+        <table>
+            <tr><th>Date/Time (UTC)</th><th>IP Address</th><th>Browser/Client</th></tr>
+            {% for event in recent_logins %}
+                <tr>
+                    <td>{{ event.logged_in_at.strftime('%Y-%m-%d %H:%M:%S') }}</td>
+                    <td>{{ event.ip_address or "N/A" }}</td>
+                    <td>{{ event.user_agent or "N/A" }}</td>
+                </tr>
+            {% endfor %}
+        </table>
+    {% else %}
+        <p>No login history available.</p>
+    {% endif %}
+
     {% if databricks_enabled %}
     <h2>Dashboard</h2>
     <div id="databricks-dashboard-container" style="width: 100%; height:calc(100vh - 40px)">
